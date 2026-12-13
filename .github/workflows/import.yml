@@ -1,0 +1,35 @@
+name: Import historical releases
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SRC: Mokusei-Hana/KotobaLive
+      DST: ${{ github.repository }}
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          for tag in v0.1.3-beta.1 v0.1.3-beta.2 delta-v0.1.3-beta.2 v0.1.3-beta.3 delta-v0.1.3-beta.3 updates-beta; do
+            gh api "repos/$SRC/releases/tags/$tag" > source.json
+            jq -e '.prerelease and (.draft|not)' source.json
+            if ! gh release view "$tag" -R "$DST" >/dev/null 2>&1; then
+              gh release download "$tag" -R "$SRC" -D "$tag"
+              jq -r '.assets[] | (.digest|sub("^sha256:";""))+"  "+.name' source.json > sums
+              (cd "$tag" && sha256sum -c ../sums)
+              jq -j .body source.json > notes
+              gh release create "$tag" "$tag"/* -R "$DST" --title "$(jq -r .name source.json)" --notes-file notes --prerelease --latest=false
+            fi
+            gh api "repos/$DST/releases/tags/$tag" > dest.json
+            jq -se 'def summary: [.tag_name,.name,(.body|gsub("\r";"")|sub("\\s+$";"")),.prerelease,([.assets[]|[.name,.size,.digest]]|sort)]; (.[0]|summary)==(.[1]|summary)' source.json dest.json
+            if [[ "$tag" == v0.1.3-beta.3 ]] && ! gh release view cuda-v1.0.0 -R "$DST" >/dev/null 2>&1; then
+              asset=KotobaLive_CUDA_1.0.0_x64.tar.xz
+              test -f "$tag/$asset" || gh release download "$tag" -R "$SRC" -D "$tag" -p "$asset"
+              (cd "$tag" && sha256sum "$asset" > cuda-sums)
+              cp "$tag/cuda-sums" SHA256SUMS.txt
+              gh release create cuda-v1.0.0 "$tag/$asset" SHA256SUMS.txt -R "$DST" --prerelease --latest=false --title "KotobaLive CUDA 1.0.0" --notes "Shared CUDA component for Windows x64."
+            fi
+          done
